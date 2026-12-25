@@ -31,7 +31,7 @@ let page=0,mode='pen',color='#2563eb',active=null,selection=null,pointer=null,st
 let history=pages.map(()=>[]),future=[],undoStack=[],eraseBefore=null,clipCanvas=null;let zoom=1,penQuietUntil=0;const touches=new Map();let gesture=null;
 let legacy=null;try{let saved=JSON.parse(localStorage.getItem('norm-ink-v2')||'null');if(Array.isArray(saved)&&saved.length===1)history=saved;else{let old=JSON.parse(localStorage.getItem('norm-ink-v1')||'null');if(Array.isArray(old)&&old.length===4)legacy=old}}catch(e){storageOK=false}if(!legacy&&history.length!==1)history=[[]];
 function save(){try{localStorage.setItem(currentLesson.storageKey||('study-ink-'+currentLesson.id),JSON.stringify(history))}catch(e){storageOK=false}status();if(window.studyCloud)window.studyCloud.queue()}
-function status(){$('status').textContent=({pen:'手写笔',erase:'局部擦除',strokeErase:'整笔擦除',crop:'框选'}[mode])+' · '+(pointer!==null?'书写中 · 忽略触碰':'智能：Pencil 写，手指移动 / 双指缩放')+(storageOK?' · 笔迹本地保存':' · 本地保存不可用')+' · 精细擦除与惯性滚动 v13'+(window.katex?'':' · 公式库未加载，使用备用排版')}
+function status(){$('status').textContent=({pen:'手写笔',erase:'局部擦除',strokeErase:'整笔擦除',crop:'框选'}[mode])+' · '+(pointer!==null?'书写中 · 忽略触碰':'智能：Pencil 写，手指移动 / 双指缩放')+(storageOK?' · 笔迹本地保存':' · 本地保存不可用')+' · 断笔擦除修正版 v14'+(window.katex?'':' · 公式库未加载，使用备用排版')}
 let pdfBreaks=[],paperLayout=[],inkScale=1;const ns='http://www.w3.org/2000/svg';function drawPaper(){let y=64;const layout=[],offsets=[],breaks=[];for(let k=0;k<pages.length;k++){const start=y-64;offsets.push(start);for(const [type,t] of pages[k]){if(type==='blank'){layout.push({blank:true,y,t});y+=t;continue}let size={title:40,h:28,p:24,f:30,sub:20}[type];bg.font=(type==='title'||type==='h'?'bold ':'')+size+'px system-ui, sans-serif';bg.fillStyle=type==='sub'?'#64748b':type==='h'?'#164b83':'#182334';let line='',lines=[];for(const ch of t){if(bg.measureText(line+ch).width>790){lines.push(line);line=ch}else line+=ch}lines.push(line);for(const l of lines){layout.push({text:l,y,font:bg.font,color:bg.fillStyle,center:type==='f',type});y+=size*1.48}y+=type==='title'?20:type==='h'?10:8}const oldH=Math.max(380,Math.ceil(y-start+44),...(legacy?legacy[k]:[]).map(s=>s.points.reduce((m,p)=>Math.max(m,p.y+30),0)));y=start+oldH;breaks.push(y);y+=64}if(legacy){history=[legacy.flatMap((a,k)=>a.map(s=>({...s,points:s.points.map(p=>({...p,y:p.y+offsets[k]}))})))];legacy=null;save()}H=Math.max(380,Math.ceil(y-64),...history[0].map(s=>s.points.reduce((m,p)=>Math.max(m,p.y+30),0)));pdfBreaks=breaks;paperLayout=layout;inkScale=Math.min(1,Math.sqrt(10000000/(W*H)),16380/H);ink.width=Math.max(1,Math.floor(W*inkScale));ink.height=Math.max(1,Math.floor(H*inkScale));ctx.setTransform(ink.width/W,0,0,ink.height/H,0,0);sheet.style.aspectRatio=W+'/'+H;applyZoom();renderText()}
 
 function texFor(t){
@@ -95,28 +95,49 @@ for(const c of ['#222222','#2563eb','#dc2626','#15803d','#9333ea','#ea580c']){le
 for(const name of ['touchstart','touchmove']){ink.addEventListener(name,e=>{if(mode!=='read'&&e.cancelable)e.preventDefault()},{passive:false})}
 document.addEventListener('touchmove',e=>{if(mode!=='read'&&!$('capture').open&&e.cancelable&&!e.target.closest('header,details,#catalog'))e.preventDefault()},{passive:false});
 ink.addEventListener('contextmenu',e=>{if(mode!=='read')e.preventDefault()});
-function checkpoint(before){undoStack.push(before||history.map(a=>a.slice()));if(undoStack.length>50)undoStack.shift();future=[]}function distance(p,a,b){let x=b.x-a.x,y=b.y-a.y,t=x*x+y*y?Math.max(0,Math.min(1,((p.x-a.x)*x+(p.y-a.y)*y)/(x*x+y*y))):0;return Math.hypot(p.x-a.x-t*x,p.y-a.y-t*y)}function hit(s,p){if(s.erase||!s.points.length)return false;let rad=15+s.width/2;return s.points.some((q,i)=>distance(p,q,s.points[Math.max(0,i-1)])<=rad)}function visibleParts(s,masks){
- if(!masks.length)return [s];
+function checkpoint(before){undoStack.push(before||history.map(a=>a.slice()));if(undoStack.length>50)undoStack.shift();future=[]}function distance(p,a,b){let x=b.x-a.x,y=b.y-a.y,t=x*x+y*y?Math.max(0,Math.min(1,((p.x-a.x)*x+(p.y-a.y)*y)/(x*x+y*y))):0;return Math.hypot(p.x-a.x-t*x,p.y-a.y-t*y)}function hit(s,p){if(s.erase||!s.points.length)return false;let rad=15+s.width/2;return s.points.some((q,i)=>distance(p,q,s.points[Math.max(0,i-1)])<=rad)}// A mask is still drawn in its original chronological order. Once a stroke
+// has been split by that mask, never split its new rounded endpoints again.
+function visibleParts(s,masks){
+ const done=Math.min(masks.length,Math.max(0,Number(s.splitMaskCount)||0));
+ const fresh=masks.slice(done);
+ if(!fresh.length)return [s];
  const ps=s.points;if(!ps.length)return [];
- const cut=p=>masks.some(m=>m.points.some((q,i)=>distance(p,q,m.points[Math.max(0,i-1)])<=m.width/2));
- if(ps.length===1)return cut(ps[0])?[]:[s];
- let parts=[],run=[],prev=ps[0],was=cut(prev);if(!was)run.push(prev);
- for(let i=1;i<ps.length;i++){const a=ps[i-1],b=ps[i],n=Math.max(1,Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/2));
- for(let j=1;j<=n;j++){const q=j===n?b:{x:a.x+(b.x-a.x)*j/n,y:a.y+(b.y-a.y)*j/n},now=cut(q);
- if(now!==was){let lo=prev,hi=q;for(let k=0;k<7;k++){const mid={x:(lo.x+hi.x)/2,y:(lo.y+hi.y)/2};if(cut(mid)===was)lo=mid;else hi=mid}
- if(now){run.push(lo);if(run.length)parts.push({...s,points:run});run=[]}else run=[hi]}
- if(!now)run.push(q);prev=q;was=now}}
- if(run.length)parts.push({...s,points:run});return parts
+ const radius=Math.max(0,Number(s.width)||0)/2;
+ const cut=p=>fresh.some(m=>{
+  const r=m.width/2-radius;
+  return r>=0&&m.points.some((q,i)=>distance(p,q,m.points[Math.max(0,i-1)])<=r);
+ });
+ const piece=points=>({...s,points,splitMaskCount:masks.length});
+ if(ps.length===1)return cut(ps[0])?[]:[piece(ps)];
+ let parts=[],run=[],prev=ps[0],was=cut(prev),didCut=was;if(!was)run.push(prev);
+ for(let i=1;i<ps.length;i++){
+  const a=ps[i-1],b=ps[i],n=Math.max(1,Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)));
+  for(let j=1;j<=n;j++){
+   const q=j===n?b:{x:a.x+(b.x-a.x)*j/n,y:a.y+(b.y-a.y)*j/n},now=cut(q);
+   didCut=didCut||now;
+   if(now!==was){
+    let lo=prev,hi=q;
+    for(let k=0;k<10;k++){const mid={x:(lo.x+hi.x)/2,y:(lo.y+hi.y)/2};if(cut(mid)===was)lo=mid;else hi=mid}
+    // Include the fully covered side of the boundary. The existing mask
+    // hides the artificial round cap, without introducing a second cut.
+    if(now){run.push(hi);if(run.length)parts.push(piece(run));run=[]}
+    else run=[lo];
+   }
+   if(!now)run.push(q);prev=q;was=now;
+  }
+ }
+ if(!didCut)return [piece(ps)];
+ if(run.length)parts.push(piece(run));return parts;
 }
 let eraseChanged=false,partCache=new WeakMap();
 function eraseAt(p){const list=history[page],next=[];let changed=false;
  for(let i=0;i<list.length;i++){const s=list[i];if(s.erase||!hit(s,p)){next.push(s);continue}
  let parts=partCache.get(s);if(!parts){parts=visibleParts(s,list.slice(i+1).filter(m=>m.erase&&m.points.length));partCache.set(s,parts)}
- // Only remove the nearest surviving part per original stroke at each sampled touch.
  let best=-1,dmin=Infinity;for(let j=0;j<parts.length;j++){const a=parts[j];if(!hit(a,p))continue;const d=a.points.reduce((m,q,k)=>Math.min(m,distance(p,q,a.points[Math.max(0,k-1)])),Infinity);if(d<dmin){best=j;dmin=d}}
  if(best>=0){next.push(...parts.filter((_,j)=>j!==best));changed=true}else next.push(s)}
  if(changed){history[page]=next;eraseChanged=true}
-}let lastErase=null;function eraseMove(p){let a=lastErase||p,n=Math.max(1,Math.ceil(Math.hypot(p.x-a.x,p.y-a.y)/8));for(let i=1;i<=n;i++)eraseAt({x:a.x+(p.x-a.x)*i/n,y:a.y+(p.y-a.y)*i/n});lastErase=p}let penRect=null;function pt(e){let r=penRect||ink.getBoundingClientRect();return{x:Math.max(0,Math.min(W,(e.clientX-r.left)*W/r.width)),y:Math.max(0,Math.min(H,(e.clientY-r.top)*H/r.height))}}
+}
+let lastErase=null;function eraseMove(p){let a=lastErase||p,n=Math.max(1,Math.ceil(Math.hypot(p.x-a.x,p.y-a.y)/8));for(let i=1;i<=n;i++)eraseAt({x:a.x+(p.x-a.x)*i/n,y:a.y+(p.y-a.y)*i/n});lastErase=p}let penRect=null;function pt(e){let r=penRect||ink.getBoundingClientRect();return{x:Math.max(0,Math.min(W,(e.clientX-r.left)*W/r.width)),y:Math.max(0,Math.min(H,(e.clientY-r.top)*H/r.height))}}
 ink.addEventListener('pointerdown',e=>{if(mode==='read')return;e.preventDefault();if(e.pointerType==='touch'){touchDown(e);return}if(pointer!==null)return;stopMotion();touches.clear();gesture=null;pointer=e.pointerId;penRect=ink.getBoundingClientRect();status();try{ink.setPointerCapture(pointer)}catch(_){}let p=pt(e);if(mode==='crop')selection={a:p,b:p};else if(mode==='strokeErase'){eraseBefore=history[page].slice();eraseChanged=false;partCache=new WeakMap();lastErase=p;eraseAt(p)}else active={color,width:mode==='erase'?28:Number($('width').value),erase:mode==='erase',points:[p]};if(active)drawSegment(active,0);else requestRender()});
 ink.addEventListener('pointermove',e=>{if(e.pointerId!==pointer){touchMove(e);return}if(active){const from=active.points.length;let es=e.getCoalescedEvents?e.getCoalescedEvents():[];for(const q of es.length?es:[e])active.points.push(pt(q));drawSegment(active,from);return}if(selection)selection.b=pt(e);if(eraseBefore)eraseMove(pt(e));requestRender()});
 function finish(e){touchEnd(e);if(e.pointerId!==pointer)return;pointer=null;penQuietUntil=performance.now()+180;status();if(eraseBefore){eraseMove(pt(e));if(eraseChanged){let before=history.map(a=>a.slice());before[page]=eraseBefore;checkpoint(before)}eraseBefore=null;lastErase=null;save();render()}else if(active){const from=active.points.length;active.points.push(pt(e));drawSegment(active,from);checkpoint();history[page].push(active);active=null;updateInkButtons();save();}else if(selection){selection.b=pt(e);let {a,b}=selection;selection=null;render();let x=Math.floor(Math.min(a.x,b.x)),y=Math.floor(Math.min(a.y,b.y)),w=Math.ceil(Math.abs(a.x-b.x)),h=Math.ceil(Math.abs(a.y-b.y));if(w<5||h<5)return;let out=composite(x,y,w,h);clipCanvas=out;$('copyStatus').textContent='';let url=out.toDataURL('image/png');$('preview').src=url;$('download').href=url;$('capture').showModal()}penRect=null}
